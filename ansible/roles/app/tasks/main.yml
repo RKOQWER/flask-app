@@ -1,0 +1,102 @@
+---
+- name: Update apt package cache
+  apt:
+    update_cache: yes
+    cache_valid_time: 3600
+
+- name: Install Python runtime dependencies
+  apt:
+    name:
+      - python3
+      - python3-pip
+      - python3-venv
+      - python3-dev
+      - build-essential
+      - curl
+    state: present
+
+- name: Create app group
+  group:
+    name: "{{ app_user }}"
+    state: present
+
+- name: Create non-root app user
+  user:
+    name: "{{ app_user }}"
+    group: "{{ app_user }}"
+    system: yes
+    shell: /bin/bash
+    home: /opt/app
+    create_home: yes
+    state: present
+
+- name: Create application directory
+  file:
+    path: /opt/app
+    state: directory
+    owner: "{{ app_user }}"
+    group: "{{ app_user }}"
+    mode: '0755'
+
+- name: Create application logs directory
+  file:
+    path: /var/log/flask_app
+    state: directory
+    owner: "{{ app_user }}"
+    group: "{{ app_user }}"
+    mode: '0755'
+
+- name: Deploy application files to /opt/app/
+  copy:
+    src: "{{ item }}"
+    dest: /opt/app/
+    owner: "{{ app_user }}"
+    group: "{{ app_user }}"
+    mode: '0644'
+  with_fileglob:
+    - "files/*"
+  notify: Restart flask app
+
+- name: Create Python virtual environment
+  become_user: "{{ app_user }}"
+  command: python3 -m venv /opt/app/venv
+  args:
+    creates: /opt/app/venv
+
+- name: Install Flask and dependencies in virtual environment
+  become_user: "{{ app_user }}"
+  pip:
+    name:
+      - flask
+      - gunicorn
+    virtualenv: /opt/app/venv
+    state: present
+
+- name: Install requirements.txt if present
+  become_user: "{{ app_user }}"
+  pip:
+    requirements: /opt/app/requirements.txt
+    virtualenv: /opt/app/venv
+    state: present
+  ignore_errors: yes
+
+- name: Configure systemd service for Flask app
+  template:
+    src: flask_app.service.j2
+    dest: /etc/systemd/system/flask_app.service
+    owner: root
+    group: root
+    mode: '0644'
+  notify:
+    - Reload systemd
+    - Restart flask app
+
+- name: Ensure systemd is reloaded
+  systemd:
+    daemon_reload: yes
+
+- name: Enable and start Flask application service
+  systemd:
+    name: flask_app
+    enabled: yes
+    state: started
