@@ -1,0 +1,175 @@
+---
+- name: Update apt cache
+  ansible.builtin.apt:
+    update_cache: yes
+    cache_valid_time: 3600
+
+- name: Install Python runtime dependencies
+  ansible.builtin.apt:
+    name:
+      - python3
+      - python3-pip
+      - python3-venv
+      - python3-setuptools
+      - build-essential
+    state: present
+
+- name: Create app group
+  ansible.builtin.group:
+    name: "{{ app_user }}"
+    state: present
+    system: yes
+
+- name: Create non-root app user
+  ansible.builtin.user:
+    name: "{{ app_user }}"
+    group: "{{ app_user }}"
+    home: /opt/app
+    shell: /bin/bash
+    system: yes
+    create_home: yes
+    state: present
+
+- name: Create application directory
+  ansible.builtin.file:
+    path: /opt/app
+    state: directory
+    owner: "{{ app_user }}"
+    group: "{{ app_user }}"
+    mode: '0755'
+
+- name: Create Python virtual environment
+  ansible.builtin.command:
+    cmd: python3 -m venv /opt/app/venv
+    creates: /opt/app/venv/bin/activate
+  become_user: "{{ app_user }}"
+
+- name: Copy application files to /opt/app/
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: /opt/app/
+    owner: "{{ app_user }}"
+    group: "{{ app_user }}"
+    mode: '0644'
+  with_fileglob:
+    - "files/*"
+  notify: Restart Flask app
+
+- name: Copy requirements.txt if present
+  ansible.builtin.copy:
+    src: requirements.txt
+    dest: /opt/app/requirements.txt
+    owner: "{{ app_user }}"
+    group: "{{ app_user }}"
+    mode: '0644'
+  failed_when: false
+  notify: Restart Flask app
+
+- name: Install Flask and dependencies in virtual environment
+  ansible.builtin.pip:
+    name:
+      - flask
+      - gunicorn
+    virtualenv: /opt/app/venv
+    state: present
+  become_user: "{{ app_user }}"
+
+- name: Install application Python requirements
+  ansible.builtin.pip:
+    requirements: /opt/app/requirements.txt
+    virtualenv: /opt/app/venv
+    state: present
+  become_user: "{{ app_user }}"
+  failed_when: false
+
+- name: Create Flask application entry point if not present
+  ansible.builtin.copy:
+    dest: /opt/app/app.py
+    owner: "{{ app_user }}"
+    group: "{{ app_user }}"
+    mode: '0644'
+    force: no
+    content: |
+      from flask import Flask
+
+      app = Flask(__name__)
+
+      @app.route('/')
+      def index():
+          return 'Flask app running on ai-devops staging cluster', 200
+
+      if __name__ == '__main__':
+          app.run(host='0.0.0.0', port={{ app_port }})
+
+- name: Create systemd service file for Flask app
+  ansible.builtin.template:
+    src: flask_app.service.j2
+    dest: /etc/systemd/system/flask_app.service
+    owner: root
+    group: root
+    mode: '0644'
+  notify:
+    - Reload systemd
+    - Restart Flask app
+
+- name: Create systemd service inline (fallback if template not available)
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/flask_app.service
+    owner: root
+    group: root
+    mode: '0644'
+    force: no
+    content: |
+      [Unit]
+      Description=Flask Application - ai-devops staging
+      After=network.target
+
+      [Service]
+      Type=simple
+      User={{ app_user }}
+      Group={{ app_user }}
+      WorkingDirectory=/opt/app
+      Environment="PATH=/opt/app/venv/bin"
+      Environment="FLASK_ENV=staging"
+      Environment="FLASK_APP=app.py"
+      ExecStart=/opt/app/venv/bin/gunicorn \
+          --workers 2 \
+          --bind 0.0.0.0:{{ app_port }} \
+          --access-logfile /opt/app/access.log \
+          --error-logfile /opt/app/error.log \
+          app:app
+      Restart=always
+      RestartSec=5
+      StandardOutput=journal
+      StandardError=journal
+      SyslogIdentifier=flask_app
+
+      [Install]
+      WantedBy=multi-user.target
+  notify:
+    - Reload systemd
+    - Restart Flask app
+
+- name: Reload systemd daemon
+  ansible.builtin.systemd:
+    daemon_reload: yes
+
+- name: Enable and start Flask app service
+  ansible.builtin.systemd:
+    name: flask_app
+    enabled: yes
+    state: started
+
+- name: Ensure Flask app service is running
+  ansible.builtin.systemd:
+    name: flask_app
+    state: started
+  register: flask_service_status
+
+- name: Verify Flask app is listening on correct port
+  ansible.builtin.wait_for:
+    port: "{{ app_port }}"
+    host: 0.0.0.0
+    delay: 5
+    timeout: 30
+    state: started

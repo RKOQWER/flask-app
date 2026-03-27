@@ -1,0 +1,34 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: flask-staging:latest
+    container_name: flask_staging_app
+    restart: unless-stopped
+    ports:
+      - "${APP_PORT:-5000}:5000"
+    environment:
+      - FLASK_ENV=${FLASK_ENV:-staging}
+      - FLASK_APP=${FLASK_APP:-app.py}
+      - SECRET_KEY=${SECRET_KEY:-changeme_staging_secret}
+      - DATABASE_URL=${DATABASE_URL:-sqlite:///staging.db}
+      - DEBUG=${DEBUG:-false}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5000/health')"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    volumes:
+      - app_data:/app/data
+    networks:
+      - flask_net
+
+networks:
+  flask_net:
+    driver: bridge
+
+volumes:
+  app_data:
+    driver: local

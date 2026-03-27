@@ -1,0 +1,9 @@
+---
+- name: Deploy and configure Flask application
+  hosts: app_servers
+  become: yes
+  vars:
+    app_port: 5000
+    app_user: appuser
+  roles:
+    - app
